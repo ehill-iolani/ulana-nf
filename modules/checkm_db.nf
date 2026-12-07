@@ -1,5 +1,7 @@
 process CHECKM_DB {
     label 'process_low'
+    // an older image than CHECKM's on purpose: this step only downloads, and
+    // the 1.2.10 image has no curl
     container "${params.container_registry}/biocontainers/checkm-genome:1.2.2--pyhdfd78af_1"
     publishDir "${params.outdir}/db", mode: 'copy'
 

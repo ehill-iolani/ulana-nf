@@ -10,7 +10,12 @@ process CHECKM {
     // cpus   = 4
     // memory = '16.GB'
     // time   = '4.h'
-    container "${params.container_registry}/biocontainers/checkm-genome:1.2.2--pyhdfd78af_1"
+    // 1.2.10 or later: up to 1.2.7, --reduced_tree can loop forever picking a
+    // marker set when the preferred one isn't in the reduced tree. It did on
+    // every Campylobacter jejuni assembly (UID3097 -> UID3076 -> UID3076),
+    // printing "Finished processing 0 of 1 bins" until the time limit.
+    // 1.3.0 replaces pplacer and drops --reduced_tree, so it isn't a tag bump
+    container "${params.container_registry}/biocontainers/checkm-genome:1.2.10--pyhdfd78af_0"
     publishDir(path: { "${params.outdir}/${sample}/qc/checkm" }, mode: 'copy')
 
     input:
