@@ -33,6 +33,8 @@ jobs:
 
       # the same for a finished assembly (--input_type assembly): the reads
       # steps are skipped, RENAME_CONTIGS feeds annotation. GenBank files need a
-      # reads run, so it's off here
+      # reads run, so it's off here. It goes in a params file: newer Nextflow
+      # keeps a command-line `--enable_genbank false` as the string 'false',
+      # which is truthy and doesn't override the test profile's true
       - name: Run pipeline from the synthetic test assemblies
-        run: nextflow run main.nf -profile test,docker -stub-run --input_type assembly --input tests/data/samplesheet_assembly.csv --enable_genbank false
+        run: nextflow run main.nf -profile test,docker -stub-run --input_type assembly --input tests/data/samplesheet_assembly.csv -params-file tests/data/params_assembly.json
