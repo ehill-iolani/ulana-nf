@@ -8,6 +8,7 @@ detection (the same steps and feature toggles as the Snakemake/RShiny original).
 
 ## What it does
 
+0. `RENAME_CONTIGS` -- only with `--input_type assembly`: check a finished assembly and name its contigs `contig_N`; steps 1-5 are skipped (see [Starting from an assembly](#starting-from-an-assembly))
 1. `MERGE_FASTQ` -- merge multi-part fastq(.gz) files per sample
 2. `CHOPPER` -- quality + length filtering
    - `READ_STATS` (side branch, `--enable_read_stats`, on by default) -- read length and mean Q-score before vs. after filtering
@@ -107,6 +108,41 @@ the same name stop the run at launch.
 A damaged `.fastq.gz` part stops the run at `MERGE_FASTQ` with the sample
 and file named, rather than silently losing every read after it.
 
+### Starting from an assembly
+
+Already have a finished bacterial assembly (from another assembler, or a
+public genome)? Run with `--input_type assembly` and a `fasta` column instead
+of `fastq`. The reads steps (filtering, downsampling, Flye, Bandage, Medaka)
+are skipped, and the run goes straight to annotation, CheckM, the identifier
+genes, AMRFinderPlus and the species check:
+
+```bash
+nextflow run main.nf --input_type assembly --input samplesheet.csv -profile docker
+```
+
+```csv
+sample,fasta
+isolate-1,data/isolate-1.fasta
+isolate-2,data/isolate-2.fa.gz
+```
+
+- One FASTA per sample, all of its contigs in the one file (`.fa`, `.fasta`,
+  `.fna`, `.fas` or `.fsa`, optionally `.gz`). A glob must match exactly one file.
+- Nucleotide only. A protein file, an alignment, an empty file or anything over
+  50 Mb stops the run at `RENAME_CONTIGS` with the sample named.
+- Contigs are renamed `contig_1`, `contig_2`, ... longest first (Prokka stops at
+  37 characters, and the results are matched by this short name). The original
+  names are in `assembly/input/contigs.tsv`, with length and GC. Bases are
+  upper-cased.
+- `--enable_genbank` isn't supported with an assembly yet (the GenBank files are
+  built from Flye's `assembly_info.txt` and the Flye and Medaka versions); the
+  run stops at launch if both are on.
+- There's no `assembly_info.txt` for these samples, so nothing is known about
+  which contigs are circular or how deep they were.
+- A sheet whose column doesn't match `--input_type` (a `fastq` column with
+  `--input_type assembly`, or the reverse) stops at launch and says which flag
+  to change.
+
 ## Parameters
 
 See `nextflow_schema.json` for the full list with defaults and validation, or
@@ -114,7 +150,8 @@ run `nextflow run main.nf --help`. Key ones:
 
 | Parameter | Default | Description |
 |---|---|---|
-| `--input` | *(required)* | Samplesheet CSV (`sample,fastq`) |
+| `--input` | *(required)* | Samplesheet CSV (`sample,fastq`, or `sample,fasta` with `--input_type assembly`) |
+| `--input_type` | `reads` | `reads`: assemble from ONT reads. `assembly`: annotate a finished assembly (see [Starting from an assembly](#starting-from-an-assembly)) |
 | `--outdir` | `results` | Output directory |
 | `--chopper_q` / `--chopper_minlength` | `10` / `1000` | chopper quality/length filtering |
 | `--enable_read_stats` | `true` | Read length/Q-score summary before vs. after filtering |
@@ -139,6 +176,7 @@ run `nextflow run main.nf --help`. Key ones:
 ```
 results/
   {sample}/
+    assembly/input/   assembly.fasta (contigs renamed), contigs.tsv (only with --input_type assembly; there is no reads/, flye/ or polish/ then)
     reads/            merged + filtered fastq, {sample}.downsampling.tsv (only if --enable_downsampling)
     assembly/flye/    assembly.fasta, assembly_info.txt, assembly_graph.gfa, flye_reads.tsv, copies.tsv, assembly_graph.png (only if --enable_bandage)
     polish/medaka/    polished_consensus.fasta (only if --enable_medaka)
@@ -160,6 +198,7 @@ results/
 main.nf                     entry point, samplesheet parsing, --help
 workflows/ulana_wgs.nf       subworkflow chaining all steps
 modules/*.nf                 one process per tool, one container each
+bin/rename_contigs.py        checks a finished assembly and renames its contigs to contig_N (stdlib only; --input_type assembly)
 bin/read_stats.py            read length/Q-score summary (stdlib only; also runs stand-alone)
 bin/collapse_copies.py       cuts a contig made of back-to-back copies of one plasmid to one copy (stdlib only)
 bin/pick_genes.sh            pulls the identifier genes out of Prokka's .ffn, one record per copy
@@ -172,7 +211,7 @@ bin/species_tree_ani.sh      skani triangle over the same genomes -> species_che
 nextflow.config               param defaults, profiles, resource labels
 nextflow_schema.json          JSON Schema describing every --param (for UIs/validation tooling)
 conf/test.config              -profile test overrides (small synthetic dataset)
-tests/data/                   small synthetic dataset used by -profile test
+tests/data/                   small synthetic dataset used by -profile test (reads, plus assemblies/ + samplesheet_assembly.csv for --input_type assembly)
 scripts/mirror_images.sh      copies the pipeline's container images into our Artifact Registry (see Container mirror)
 scripts/build_typestrain_db.py  builds the type-strain reference set (NCBI type genomes, skani sketches, 16S db) for the species check; run once per snapshot
 scripts/build_typestrain_lineage.py  adds lineage.tsv + gtotree_hmms/ to a snapshot (NCBI lineage + GToTree marker set per taxid, and the sets themselves)
@@ -488,6 +527,16 @@ and no tree. The synthetic genomes have no marker genes, so GToTree can't
 build a real tree from them: CI runs `-profile test -stub-run`, where
 `SPECIES_TREE` writes a star tree over the real neighbours instead, and a
 plain `-profile test` ends that step in `too_few_marker_genes`.
+
+The assembly path has its own two samples in `tests/data/assemblies/`
+(`tests/data/generate_test_assemblies.py`): `sample_a` is the snapshot's first
+genome cut into two contigs with SPAdes-style names, `sample_b` a different
+genome as a gzipped single contig. CI runs it too:
+
+```bash
+nextflow run main.nf -profile test,docker -stub-run --input_type assembly \
+    --input tests/data/samplesheet_assembly.csv --enable_genbank false
+```
 
 ## Relationship to ulana-ht
 

@@ -19,7 +19,7 @@ include { READ_STATS; READ_STATS_REPORT } from './modules/read_stats.nf'
 // toggles all live in nextflow.config, not here -- anything read directly
 // inside an included module or workflow script must be set there to be
 // reliably visible by the time that module/workflow script runs
-params.input  = null   // path to samplesheet.csv (sample,fastq[,organism,strain,locus_tag]); fastq globs resolve relative to the launch dir, not the CSV's location
+params.input  = null   // path to samplesheet.csv (sample,fastq[,organism,strain,locus_tag], or sample,fasta with --input_type assembly); fastq globs resolve relative to the launch dir, not the CSV's location
 params.outdir = "results"
 params.help   = false
 
@@ -31,8 +31,14 @@ def helpMessage() {
       nextflow run main.nf --input samplesheet.csv --outdir results
 
     Required:
-      --input       CSV: sample,fastq_path (fastq may be a single file or a glob), plus
-                    organism,strain,locus_tag for --enable_genbank
+      --input       CSV: sample,fastq (a fastq file or glob), plus
+                    organism,strain,locus_tag for --enable_genbank.
+                    With --input_type assembly: sample,fasta (one FASTA file per sample)
+
+    Start from reads or from an assembly:
+      --input_type  reads (default): filter, assemble, polish, annotate. assembly: a finished
+                    bacterial assembly (sample,fasta); only the steps from annotation on run,
+                    and --enable_genbank isn't supported (default ${params.input_type})
 
     Key optional toggles (all default to the ulana-ht Snakemake defaults):
       --enable_read_stats read length/Q-score summary before vs. after filtering (default ${params.enable_read_stats})
@@ -76,8 +82,31 @@ def checkUniqueSamples(path) {
     }
 }
 
+// The path column has to match --input_type: fastq for reads, fasta for an
+// assembly. A sheet with the wrong one, or both, stops the run here with the
+// fix in the message, rather than as "null" file errors later
+def checkPathColumn(path) {
+    def rows = file(path, checkIfExists: true).splitCsv(header: true)
+    if (!rows) {
+        error "Samplesheet ${path}: it has no sample rows"
+    }
+    def have = rows[0].keySet()
+    def reads = params.input_type != 'assembly'
+    def want = reads ? 'fastq' : 'fasta'
+    def other = reads ? 'fasta' : 'fastq'
+    if (have.contains('fastq') && have.contains('fasta')) {
+        error "Samplesheet: it has both a fastq and a fasta column. Use one: fastq for reads, fasta (with --input_type assembly) for a finished assembly"
+    }
+    if (!have.contains(want)) {
+        error have.contains(other)
+            ? "Samplesheet: it has a ${other} column, but --input_type ${params.input_type} reads the ${want} column. ${reads ? 'For a finished assembly, run with --input_type assembly' : 'For reads, run with --input_type reads (the default)'}"
+            : "Samplesheet: the ${want} column is missing (the columns are: ${have.join(', ')})"
+    }
+}
+
 def samplesheetToChannel(path) {
     checkUniqueSamples(path)
+    checkPathColumn(path)
     Channel
         .fromPath(path, checkIfExists: true)
         .splitCsv(header: true)
@@ -90,6 +119,32 @@ def samplesheetToChannel(path) {
                 error "Samplesheet row '${row.sample}': no files matched '${row.fastq}' (glob paths resolve relative to the launch directory, not the samplesheet's location)"
             }
             tuple(row.sample, fq)
+        }
+}
+
+// One row per sample for --input_type assembly: tuple(sample, the FASTA). A
+// sample is one file holding all of its contigs, so a glob has to match
+// exactly one (the sample's reads can be several part-files; an assembly
+// can't, since two files would be two assemblies)
+def samplesheetToAssemblies(path) {
+    checkUniqueSamples(path)
+    checkPathColumn(path)
+    Channel
+        .fromPath(path, checkIfExists: true)
+        .splitCsv(header: true)
+        .map { row ->
+            if (!(row.fasta ?: '').trim()) {
+                error "Samplesheet row '${row.sample}': the fasta column is empty"
+            }
+            def fa = file(row.fasta.trim(), checkIfExists: true)
+            def files = fa instanceof List ? fa : [fa]
+            if (files.size() != 1) {
+                error "Samplesheet row '${row.sample}': '${row.fasta}' matched ${files.size()} files, but an assembly run takes exactly one FASTA file per sample (all of its contigs in one file)"
+            }
+            if (!(files[0].name ==~ /(?i).+\.(fa|fasta|fna|fas|fsa)(\.gz)?/)) {
+                error "Samplesheet row '${row.sample}': '${files[0].name}' isn't a FASTA file name (expected .fa, .fasta, .fna, .fas or .fsa, optionally followed by .gz)"
+            }
+            tuple(row.sample, files[0])
         }
 }
 
@@ -143,7 +198,19 @@ workflow {
         exit 0
     }
 
-    ULANA_WGS(samplesheetToChannel(params.input), samplesheetMeta(params.input))
+    if (!(params.input_type in ['reads', 'assembly'])) {
+        error "--input_type '${params.input_type}' isn't one of: reads, assembly"
+    }
+    // GenBank prep needs Flye's assembly_info and the Flye/Medaka versions for
+    // the assembly comment, which a finished assembly doesn't have
+    if (params.input_type == 'assembly' && params.enable_genbank) {
+        error "--enable_genbank isn't supported with --input_type assembly yet: the GenBank files are built from a Flye + Medaka run. Turn --enable_genbank off, or run from reads"
+    }
+
+    ULANA_WGS(
+        params.input_type == 'assembly' ? samplesheetToAssemblies(params.input) : samplesheetToChannel(params.input),
+        samplesheetMeta(params.input)
+    )
 }
 
 // dev/debug entry point -- run just the merge step in isolation, e.g.:

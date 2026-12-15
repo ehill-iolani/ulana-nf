@@ -1,3 +1,4 @@
+include { RENAME_CONTIGS   } from '../modules/rename_contigs.nf'
 include { MERGE_FASTQ      } from '../modules/merge_fastq.nf'
 include { CHOPPER          } from '../modules/chopper.nf'
 include { DOWNSAMPLE_PLAN; DOWNSAMPLE } from '../modules/downsample.nf'
@@ -38,67 +39,77 @@ def genomeSizeBp(value) {
 workflow ULANA_WGS {
 
     take:
-    reads_ch   // tuple(sample, fastq)
+    reads_ch   // tuple(sample, fastq), or with --input_type assembly tuple(sample, the FASTA)
     meta_ch    // tuple(sample, [organism, strain, locus_tag]), read only with --enable_genbank
 
     main:
-    def genome_size = genomeSizeBp(params.genome_size)
-    if (!(params.target_coverage instanceof Integer) || params.target_coverage < 1) {
-        error "--target_coverage must be a whole number of 1 or more, not '${params.target_coverage}'"
-    }
 
-    // 1. merge multi-part fastq(.gz) files per sample
-    MERGE_FASTQ(reads_ch)
-
-    // 2. quality + length filter
-    CHOPPER(MERGE_FASTQ.out.merged)
-
-    // 2b. read length / Q-score summary, before vs. after filtering -- a
-    // side branch, nothing downstream depends on it
-    if (params.enable_read_stats) {
-        READ_STATS(MERGE_FASTQ.out.merged.join(CHOPPER.out.filtered))
-        READ_STATS_REPORT(
-            READ_STATS.out.stats.map { sample, stats, hist -> stats }.collect(),
-            READ_STATS.out.stats.map { sample, stats, hist -> hist }.collect()
-        )
-    }
-
-    // 2c. cap the depth at --target_coverage before assembly (modules/downsample.nf);
-    // a sample that doesn't reach it keeps every filtered read. Flye and Medaka
-    // both get these reads -- polishing at thousands of x is slow and adds nothing
-    if (params.enable_downsampling) {
-        DOWNSAMPLE_PLAN(CHOPPER.out.filtered, genome_size)
-        def planned = CHOPPER.out.filtered
-            .join(DOWNSAMPLE_PLAN.out.plan)
-            .branch { sample, reads, decision, target_bases ->
-                cut: decision == 'downsample'
-                keep: true
-            }
-        DOWNSAMPLE(planned.cut.map { sample, reads, decision, target_bases -> tuple(sample, reads, target_bases as long) })
-        assembly_reads = planned.keep
-            .map { sample, reads, decision, target_bases -> tuple(sample, reads) }
-            .mix(DOWNSAMPLE.out.reads)
+    if (params.input_type == 'assembly') {
+        // 1-4 don't apply to a finished assembly: no reads to filter, assemble
+        // or polish. Check the FASTA and give its contigs short names, then
+        // carry on at 5 with the same shape of input a Flye + Medaka run gives
+        // (modules/rename_contigs.nf). --enable_genbank is refused in main.nf
+        RENAME_CONTIGS(reads_ch)
+        assembly_ch = RENAME_CONTIGS.out.assembly
     } else {
-        assembly_reads = CHOPPER.out.filtered
-    }
+        def genome_size = genomeSizeBp(params.genome_size)
+        if (!(params.target_coverage instanceof Integer) || params.target_coverage < 1) {
+            error "--target_coverage must be a whole number of 1 or more, not '${params.target_coverage}'"
+        }
 
-    // 3. assemble
-    FLYE_ASSEMBLY(assembly_reads)
+        // 1. merge multi-part fastq(.gz) files per sample
+        MERGE_FASTQ(reads_ch)
 
-    // 3b. render the assembly graph -- optional, visualizes the Flye GFA
-    // directly (unaffected by Medaka, which only polishes the sequence, not
-    // the graph, so this always runs off FLYE_ASSEMBLY's output regardless
-    // of --enable_medaka)
-    if (params.enable_bandage) {
-        BANDAGE_IMAGE(FLYE_ASSEMBLY.out.gfa)
-    }
+        // 2. quality + length filter
+        CHOPPER(MERGE_FASTQ.out.merged)
 
-    // 4. polish -- optional; downstream steps consume whichever of these is current
-    if (params.enable_medaka) {
-        MEDAKA_POLISH(assembly_reads.join(FLYE_ASSEMBLY.out.assembly))
-        assembly_ch = MEDAKA_POLISH.out.polished
-    } else {
-        assembly_ch = FLYE_ASSEMBLY.out.assembly
+        // 2b. read length / Q-score summary, before vs. after filtering -- a
+        // side branch, nothing downstream depends on it
+        if (params.enable_read_stats) {
+            READ_STATS(MERGE_FASTQ.out.merged.join(CHOPPER.out.filtered))
+            READ_STATS_REPORT(
+                READ_STATS.out.stats.map { sample, stats, hist -> stats }.collect(),
+                READ_STATS.out.stats.map { sample, stats, hist -> hist }.collect()
+            )
+        }
+
+        // 2c. cap the depth at --target_coverage before assembly (modules/downsample.nf);
+        // a sample that doesn't reach it keeps every filtered read. Flye and Medaka
+        // both get these reads -- polishing at thousands of x is slow and adds nothing
+        if (params.enable_downsampling) {
+            DOWNSAMPLE_PLAN(CHOPPER.out.filtered, genome_size)
+            def planned = CHOPPER.out.filtered
+                .join(DOWNSAMPLE_PLAN.out.plan)
+                .branch { sample, reads, decision, target_bases ->
+                    cut: decision == 'downsample'
+                    keep: true
+                }
+            DOWNSAMPLE(planned.cut.map { sample, reads, decision, target_bases -> tuple(sample, reads, target_bases as long) })
+            assembly_reads = planned.keep
+                .map { sample, reads, decision, target_bases -> tuple(sample, reads) }
+                .mix(DOWNSAMPLE.out.reads)
+        } else {
+            assembly_reads = CHOPPER.out.filtered
+        }
+
+        // 3. assemble
+        FLYE_ASSEMBLY(assembly_reads)
+
+        // 3b. render the assembly graph -- optional, visualizes the Flye GFA
+        // directly (unaffected by Medaka, which only polishes the sequence, not
+        // the graph, so this always runs off FLYE_ASSEMBLY's output regardless
+        // of --enable_medaka)
+        if (params.enable_bandage) {
+            BANDAGE_IMAGE(FLYE_ASSEMBLY.out.gfa)
+        }
+
+        // 4. polish -- optional; downstream steps consume whichever of these is current
+        if (params.enable_medaka) {
+            MEDAKA_POLISH(assembly_reads.join(FLYE_ASSEMBLY.out.assembly))
+            assembly_ch = MEDAKA_POLISH.out.polished
+        } else {
+            assembly_ch = FLYE_ASSEMBLY.out.assembly
+        }
     }
 
     // 5. annotate -- optional; id_genes and amrfinder both depend on this
@@ -136,6 +147,9 @@ workflow ULANA_WGS {
     if (params.enable_genbank) {
         if (!params.enable_prokka) {
             error "--enable_genbank requires --enable_prokka (the GenBank feature table is Prokka's annotation)"
+        }
+        if (params.input_type == 'assembly') {
+            error "--enable_genbank isn't supported with --input_type assembly (the GenBank files need Flye's assembly_info and the Flye/Medaka versions)"
         }
         // tool versions for the assembly comment, e.g. "Flye v. 2.9.6; Medaka v. 2.2.1"
         def method_ch = FLYE_ASSEMBLY.out.version.map { sample, f -> tuple(sample, "Flye v. ${f.text.trim()}") }

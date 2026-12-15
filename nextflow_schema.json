@@ -11,14 +11,21 @@
       "description": "Define where the pipeline should find input data and save output data.",
       "required": ["input"],
       "properties": {
+        "input_type": {
+          "type": "string",
+          "default": "reads",
+          "enum": ["reads", "assembly"],
+          "description": "What the samplesheet points at: ONT reads to assemble, or a finished assembly to annotate.",
+          "help_text": "reads: the full pipeline (filter, assemble with Flye, polish with Medaka, annotate); the samplesheet has a fastq column. assembly: skip everything up to annotation and start from a finished bacterial assembly; the samplesheet has a fasta column. Contigs are renamed contig_1, contig_2, ... (longest first) and the original names are kept in assembly/input/contigs.tsv. Read filtering, downsampling, assembly, the graph image and polishing don't run, and --enable_genbank isn't supported with an assembly."
+        },
         "input": {
           "type": "string",
           "format": "file-path",
           "exists": true,
           "mimetype": "text/csv",
           "pattern": "^\\S+\\.csv$",
-          "description": "Samplesheet CSV with columns sample,fastq, plus organism,strain,locus_tag for GenBank submission files.",
-          "help_text": "Each row maps a sample name to a fastq(.gz) file or glob. A glob may match multiple part-files -- they're merged into one file per sample before filtering. Glob paths resolve relative to the launch directory, not the samplesheet's own location. The organism, strain and locus_tag columns are only read with --enable_genbank, which needs organism (genus and species, or 'Genus sp.' with a strain) and locus_tag (the prefix NCBI assigns when the BioSample is registered) on every row."
+          "description": "Samplesheet CSV with columns sample,fastq (reads) or sample,fasta (a finished assembly), plus organism,strain,locus_tag for GenBank submission files.",
+          "help_text": "Each row maps a sample name to a fastq(.gz) file or glob (--input_type reads, the default) or to one FASTA file (--input_type assembly). A fastq glob may match multiple part-files -- they're merged into one file per sample before filtering. An assembly row takes exactly one FASTA (.fa, .fasta or .fna, optionally .gz) holding all of that sample's contigs. Glob paths resolve relative to the launch directory, not the samplesheet's own location. The organism, strain and locus_tag columns are only read with --enable_genbank, which needs organism (genus and species, or 'Genus sp.' with a strain) and locus_tag (the prefix NCBI assigns when the BioSample is registered) on every row."
         },
         "outdir": {
           "type": "string",

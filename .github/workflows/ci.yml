@@ -30,3 +30,9 @@ jobs:
       # real. Run -profile test without -stub-run locally to exercise GToTree
       - name: Run pipeline against the synthetic test dataset
         run: nextflow run main.nf -profile test,docker -stub-run
+
+      # the same for a finished assembly (--input_type assembly): the reads
+      # steps are skipped, RENAME_CONTIGS feeds annotation. GenBank files need a
+      # reads run, so it's off here
+      - name: Run pipeline from the synthetic test assemblies
+        run: nextflow run main.nf -profile test,docker -stub-run --input_type assembly --input tests/data/samplesheet_assembly.csv --enable_genbank false
